@@ -24,9 +24,14 @@ from security import create_access_token, require_admin, get_current_user
 
 
 app = FastAPI(
-    title="RestoFeed API",
-    description="Food donation and distribution platform",
-    version="1.0.0"
+from fastapi.middleware.cors import CORSMiddleware
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["https://resto-feed.vercel.app"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
