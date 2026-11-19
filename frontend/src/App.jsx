@@ -2,7 +2,7 @@
 import { useState } from "react";
 import "./App.css";
 
-const API = "/api";
+const API = "https://restofeed-api.onrender.com";
 
 // API helper
 async function api(path, method = "GET", data = null, token = "") {
