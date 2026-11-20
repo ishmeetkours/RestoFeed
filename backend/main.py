@@ -215,6 +215,24 @@ def get_pending_users(
         User.status == "pending",
         User.role != "admin"
     ).all()
+@app.get("/admin/vendors")
+def get_approved_vendors(
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin)
+):
+    vendors = db.query(User).filter(
+        User.role == "vendor",
+        User.status == "approved"
+    ).all()
+
+    return [
+        {
+            "id": vendor.id,
+            "full_name": vendor.full_name,
+            "email": vendor.email
+        }
+        for vendor in vendors
+    ]
 
 
 @app.patch("/admin/users/{user_id}/status")
