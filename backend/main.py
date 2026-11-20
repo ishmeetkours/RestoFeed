@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
-from database import SessionLocal
+from database import SessionLocal, Base, engine
 from models import User, FoodDonation, DonationRequest
 from schemas import (
     UserRegister,
@@ -22,6 +22,8 @@ from schemas import (
 )
 from auth import hash_password, verify_password
 from security import create_access_token, require_admin, get_current_user
+
+Base.metadata.create_all(bind=engine)
 
 
 app = FastAPI()
