@@ -1,6 +1,9 @@
+import os
+import secrets
+from fastapi import Header
 from datetime import datetime, timezone
 
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import FastAPI, Depends, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
@@ -76,6 +79,49 @@ def health_check():
         "status": "healthy",
         "application": "RestoFeed"
     }
+@app.post("/setup-admin")
+def setup_admin(
+    data: dict,
+    x_admin_setup_key: str = Header(...),
+    db: Session = Depends(get_db)
+):
+    setup_key = os.getenv("ADMIN_SETUP_KEY")
+
+    if not setup_key or not secrets.compare_digest(
+        x_admin_setup_key, setup_key
+    ):
+        raise HTTPException(status_code=403, detail="Invalid setup key")
+
+    full_name = data.get("full_name", "").strip()
+    email = data.get("email", "").strip().lower()
+    password = data.get("password", "")
+
+    if not full_name or not email or len(password) < 8:
+        raise HTTPException(status_code=400, detail="Invalid admin details")
+
+    existing_admin = db.query(User).filter(User.role == "admin").first()
+
+    if existing_admin:
+        raise HTTPException(status_code=409, detail="Admin already exists")
+
+    existing_user = db.query(User).filter(User.email == email).first()
+
+    if existing_user:
+        raise HTTPException(status_code=409, detail="Email already registered")
+
+    admin = User(
+        full_name=full_name,
+        email=email,
+        phone=None,
+        password_hash=hash_password(password),
+        role="admin",
+        status="approved"
+    )
+
+    db.add(admin)
+    db.commit()
+
+    return {"message": "Admin account created successfully"}
 
 
 # REGISTRATION
