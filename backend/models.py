@@ -1,3 +1,4 @@
+
 from sqlalchemy import (
     Column, Integer, String, DateTime, Float,
     ForeignKey, CheckConstraint, func
@@ -106,7 +107,6 @@ class DonationRequest(Base):
     )
 
     quantity_requested = Column(Float, nullable=False)
-
     message = Column(String(300), nullable=True)
 
     status = Column(
@@ -114,6 +114,54 @@ class DonationRequest(Base):
         nullable=False,
         default="pending"
     )
+
+    # Admin review information
+    admin_action = Column(String(20), nullable=True)
+    admin_reason = Column(String(500), nullable=True)
+
+    admin_id = Column(
+        Integer,
+        ForeignKey("users.id"),
+        nullable=True
+    )
+
+    admin_action_at = Column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    created_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+
+
+class ActivityLog(Base):
+    __tablename__ = "activity_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    actor_id = Column(
+        Integer,
+        ForeignKey("users.id"),
+        nullable=True
+    )
+
+    donation_id = Column(
+        Integer,
+        ForeignKey("food_donations.id"),
+        nullable=True
+    )
+
+    request_id = Column(
+        Integer,
+        ForeignKey("donation_requests.id"),
+        nullable=True
+    )
+
+    action = Column(String(50), nullable=False)
+    details = Column(String(500), nullable=True)
 
     created_at = Column(
         DateTime(timezone=True),
