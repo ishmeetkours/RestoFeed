@@ -1,15 +1,13 @@
-import os
-import secrets
-from fastapi import Header
+
 from datetime import datetime, timezone
 
-from fastapi import FastAPI, Depends, HTTPException, Header
+from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from database import SessionLocal, Base, engine
-from models import User, FoodDonation, DonationRequest
+from models import User, FoodDonation, DonationRequest, ActivityLog
 from schemas import (
     UserRegister,
     UserResponse,
@@ -26,20 +24,19 @@ from schemas import (
 from auth import hash_password, verify_password
 from security import create_access_token, require_admin, get_current_user
 
-Base.metadata.create_all(bind=engine)
 
+Base.metadata.create_all(bind=engine)
 
 app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "https://resto-feed.vercel.app"
-    ],
+    allow_origins=["https://resto-feed.vercel.app"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
 
 def get_db():
     db = SessionLocal()
@@ -63,6 +60,32 @@ def check_approved_role(user, role):
         )
 
 
+def log_activity(
+    db,
+    actor_id,
+    action,
+    details=None,
+    donation_id=None,
+    request_id=None
+):
+    entry = ActivityLog(
+        actor_id=actor_id,
+        donation_id=donation_id,
+        request_id=request_id,
+        action=action,
+        details=details
+    )
+    db.add(entry)
+
+
+def require_approved_user(user):
+    if user.status != "approved":
+        raise HTTPException(
+            status_code=403,
+            detail="Your account is not approved"
+        )
+
+
 # BASIC ROUTES
 
 @app.get("/")
@@ -79,56 +102,12 @@ def health_check():
         "status": "healthy",
         "application": "RestoFeed"
     }
-@app.post("/setup-admin")
-def setup_admin(
-    data: dict,
-    x_admin_setup_key: str = Header(...),
-    db: Session = Depends(get_db)
-):
-    setup_key = os.getenv("ADMIN_SETUP_KEY")
-
-    if not setup_key or not secrets.compare_digest(
-        x_admin_setup_key, setup_key
-    ):
-        raise HTTPException(status_code=403, detail="Invalid setup key")
-
-    full_name = data.get("full_name", "").strip()
-    email = data.get("email", "").strip().lower()
-    password = data.get("password", "")
-
-    if not full_name or not email or len(password) < 8:
-        raise HTTPException(status_code=400, detail="Invalid admin details")
-
-    existing_admin = db.query(User).filter(User.role == "admin").first()
-
-    if existing_admin:
-        raise HTTPException(status_code=409, detail="Admin already exists")
-
-    existing_user = db.query(User).filter(User.email == email).first()
-
-    if existing_user:
-        raise HTTPException(status_code=409, detail="Email already registered")
-
-    admin = User(
-        full_name=full_name,
-        email=email,
-        phone=None,
-        password_hash=hash_password(password),
-        role="admin",
-        status="approved"
-    )
-
-    db.add(admin)
-    db.commit()
-
-    return {"message": "Admin account created successfully"}
 
 
 # REGISTRATION
 
 @app.post("/register", response_model=UserResponse, status_code=201)
 def register_user(data: UserRegister, db: Session = Depends(get_db)):
-
     existing_user = db.query(User).filter(
         (User.email == str(data.email)) |
         (User.phone == data.phone)
@@ -167,7 +146,6 @@ def register_user(data: UserRegister, db: Session = Depends(get_db)):
 
 @app.post("/login")
 def login_user(data: UserLogin, db: Session = Depends(get_db)):
-
     user = db.query(User).filter(
         User.email == str(data.email)
     ).first()
@@ -201,7 +179,7 @@ def login_user(data: UserLogin, db: Session = Depends(get_db)):
     }
 
 
-# ADMIN ROUTES
+# ADMIN: USER MANAGEMENT
 
 @app.get(
     "/admin/pending-users",
@@ -215,6 +193,31 @@ def get_pending_users(
         User.status == "pending",
         User.role != "admin"
     ).all()
+
+
+@app.get("/admin/users")
+def get_all_users(
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin)
+):
+    users = db.query(User).filter(
+        User.role != "admin"
+    ).order_by(User.created_at.desc()).all()
+
+    return [
+        {
+            "id": u.id,
+            "full_name": u.full_name,
+            "email": u.email,
+            "phone": u.phone,
+            "role": u.role,
+            "status": u.status,
+            "created_at": u.created_at
+        }
+        for u in users
+    ]
+
+
 @app.get("/admin/vendors")
 def get_approved_vendors(
     db: Session = Depends(get_db),
@@ -227,11 +230,34 @@ def get_approved_vendors(
 
     return [
         {
-            "id": vendor.id,
-            "full_name": vendor.full_name,
-            "email": vendor.email
+            "id": v.id,
+            "full_name": v.full_name,
+            "email": v.email
         }
-        for vendor in vendors
+        for v in vendors
+    ]
+
+
+# APPROVED VENDORS: DONOR DASHBOARD
+
+@app.get("/vendors/approved")
+def get_vendors_for_donor(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user)
+):
+    check_approved_role(user, "donor")
+
+    vendors = db.query(User).filter(
+        User.role == "vendor",
+        User.status == "approved"
+    ).all()
+
+    return [
+        {
+            "id": v.id,
+            "full_name": v.full_name
+        }
+        for v in vendors
     ]
 
 
@@ -254,6 +280,14 @@ def update_user_status(
         )
 
     user.status = data.status
+
+    log_activity(
+        db,
+        admin.id,
+        "user_status_updated",
+        f"User {user.id} status changed to {data.status}"
+    )
+
     db.commit()
     db.refresh(user)
 
@@ -298,6 +332,16 @@ def create_donation(
     )
 
     db.add(donation)
+    db.flush()
+
+    log_activity(
+        db,
+        user.id,
+        "donation_created",
+        f"Donation created: {donation.food_name}",
+        donation_id=donation.id
+    )
+
     db.commit()
     db.refresh(donation)
 
@@ -311,11 +355,7 @@ def get_donations(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user)
 ):
-    if user.status != "approved":
-        raise HTTPException(
-            status_code=403,
-            detail="Your account is not approved"
-        )
+    require_approved_user(user)
 
     if user.role == "donor":
         return db.query(FoodDonation).filter(
@@ -339,6 +379,44 @@ def get_donations(
     raise HTTPException(status_code=403, detail="Access denied")
 
 
+# ADMIN: VIEW ALL DONATIONS
+
+@app.get("/admin/donations")
+def admin_get_donations(
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin)
+):
+    donations = db.query(FoodDonation).order_by(
+        FoodDonation.created_at.desc()
+    ).all()
+
+    results = []
+
+    for d in donations:
+        donor = db.query(User).filter(User.id == d.donor_id).first()
+        vendor = db.query(User).filter(User.id == d.vendor_id).first() if d.vendor_id else None
+
+        results.append({
+            "id": d.id,
+            "food_name": d.food_name,
+            "description": d.description,
+            "food_category": d.food_category,
+            "quantity": d.quantity,
+            "unit": d.unit,
+            "pickup_address": d.pickup_address,
+            "city": d.city,
+            "available_until": d.available_until,
+            "status": d.status,
+            "donor_id": d.donor_id,
+            "donor_name": donor.full_name if donor else None,
+            "vendor_id": d.vendor_id,
+            "vendor_name": vendor.full_name if vendor else None,
+            "created_at": d.created_at
+        })
+
+    return results
+
+
 # VIEW ONE DONATION
 
 @app.get("/donations/{donation_id}", response_model=DonationResponse)
@@ -354,8 +432,7 @@ def get_donation(
     if not donation:
         raise HTTPException(status_code=404, detail="Donation not found")
 
-    if user.status != "approved":
-        raise HTTPException(status_code=403, detail="Account not approved")
+    require_approved_user(user)
 
     if user.role == "donor" and donation.donor_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
@@ -430,10 +507,57 @@ def request_donation(
     )
 
     db.add(request)
+    db.flush()
+
+    log_activity(
+        db,
+        user.id,
+        "request_created",
+        f"NGO requested {request.quantity_requested} {donation.unit}",
+        donation_id=donation.id,
+        request_id=request.id
+    )
+
     db.commit()
     db.refresh(request)
 
     return request
+
+
+# NGO: VIEW THEIR OWN REQUESTS
+
+@app.get("/ngo/requests")
+def get_ngo_requests(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user)
+):
+    check_approved_role(user, "ngo")
+
+    requests = db.query(DonationRequest).filter(
+        DonationRequest.ngo_id == user.id
+    ).order_by(DonationRequest.created_at.desc()).all()
+
+    results = []
+
+    for r in requests:
+        donation = db.query(FoodDonation).filter(
+            FoodDonation.id == r.donation_id
+        ).first()
+
+        results.append({
+            "id": r.id,
+            "donation_id": r.donation_id,
+            "food_name": donation.food_name if donation else None,
+            "city": donation.city if donation else None,
+            "quantity_requested": r.quantity_requested,
+            "message": r.message,
+            "status": r.status,
+            "admin_action": r.admin_action,
+            "admin_reason": r.admin_reason,
+            "created_at": r.created_at
+        })
+
+    return results
 
 
 # DONOR: VIEW REQUESTS FOR THEIR DONATIONS
@@ -505,7 +629,6 @@ def decide_request(
 
         donation.status = "assigned"
 
-        # Reject other pending requests for the same donation.
         other_requests = db.query(DonationRequest).filter(
             DonationRequest.donation_id == donation.id,
             DonationRequest.id != request.id,
@@ -515,7 +638,25 @@ def decide_request(
         for other in other_requests:
             other.status = "rejected"
 
+            log_activity(
+                db,
+                user.id,
+                "request_rejected",
+                "Another request was accepted for this donation",
+                donation_id=donation.id,
+                request_id=other.id
+            )
+
     request.status = data.status
+
+    log_activity(
+        db,
+        user.id,
+        f"request_{data.status}",
+        f"Donor {data.status} NGO request",
+        donation_id=donation.id,
+        request_id=request.id
+    )
 
     db.commit()
 
@@ -523,6 +664,132 @@ def decide_request(
         "message": f"Request {data.status} successfully",
         "request_id": request.id,
         "status": request.status
+    }
+
+
+# ADMIN: VIEW ALL REQUESTS
+
+@app.get("/admin/requests")
+def admin_get_requests(
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin)
+):
+    requests = db.query(DonationRequest).order_by(
+        DonationRequest.created_at.desc()
+    ).all()
+
+    results = []
+
+    for r in requests:
+        donation = db.query(FoodDonation).filter(
+            FoodDonation.id == r.donation_id
+        ).first()
+
+        ngo = db.query(User).filter(User.id == r.ngo_id).first()
+        donor = db.query(User).filter(
+            User.id == donation.donor_id
+        ).first() if donation else None
+
+        admin_user = db.query(User).filter(
+            User.id == r.admin_id
+        ).first() if r.admin_id else None
+
+        results.append({
+            "id": r.id,
+            "donation_id": r.donation_id,
+            "food_name": donation.food_name if donation else None,
+            "donor_name": donor.full_name if donor else None,
+            "ngo_id": r.ngo_id,
+            "ngo_name": ngo.full_name if ngo else None,
+            "quantity_requested": r.quantity_requested,
+            "message": r.message,
+            "status": r.status,
+            "admin_action": r.admin_action,
+            "admin_reason": r.admin_reason,
+            "admin_id": r.admin_id,
+            "admin_name": admin_user.full_name if admin_user else None,
+            "admin_action_at": r.admin_action_at,
+            "created_at": r.created_at
+        })
+
+    return results
+
+
+# ADMIN: DECLINE AN ALREADY ACCEPTED REQUEST
+
+@app.patch("/admin/requests/{request_id}/decline")
+def admin_decline_request(
+    request_id: int,
+    data: dict,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin)
+):
+    reason = str(data.get("reason", "")).strip()
+
+    if len(reason) < 3 or len(reason) > 500:
+        raise HTTPException(
+            status_code=400,
+            detail="Please provide a reason between 3 and 500 characters"
+        )
+
+    request = db.query(DonationRequest).filter(
+        DonationRequest.id == request_id
+    ).first()
+
+    if not request:
+        raise HTTPException(status_code=404, detail="Request not found")
+
+    if request.status != "accepted":
+        raise HTTPException(
+            status_code=400,
+            detail="Only accepted requests can be declined by admin"
+        )
+
+    if request.admin_action == "declined":
+        raise HTTPException(
+            status_code=400,
+            detail="This request has already been declined by admin"
+        )
+
+    donation = db.query(FoodDonation).filter(
+        FoodDonation.id == request.donation_id
+    ).first()
+
+    if not donation:
+        raise HTTPException(status_code=404, detail="Donation not found")
+
+    if donation.status in ["picked_up", "delivered"]:
+        raise HTTPException(
+            status_code=400,
+            detail="This donation has already entered delivery and cannot be declined"
+        )
+
+    request.admin_action = "declined"
+    request.admin_reason = reason
+    request.admin_id = admin.id
+    request.admin_action_at = datetime.now(timezone.utc)
+
+    donation.status = "cancelled"
+    donation.vendor_id = None
+
+    log_activity(
+        db,
+        admin.id,
+        "admin_declined_accepted_request",
+        reason,
+        donation_id=donation.id,
+        request_id=request.id
+    )
+
+    db.commit()
+    db.refresh(request)
+
+    return {
+        "message": "Accepted request declined by admin",
+        "request_id": request.id,
+        "request_status": request.status,
+        "admin_action": request.admin_action,
+        "reason": request.admin_reason
     }
 
 
@@ -564,12 +831,22 @@ def assign_vendor(
         )
 
     donation.vendor_id = vendor.id
+
+    log_activity(
+        db,
+        user.id,
+        "vendor_assigned",
+        f"Vendor {vendor.full_name} assigned",
+        donation_id=donation.id
+    )
+
     db.commit()
 
     return {
         "message": "Vendor assigned successfully",
         "donation_id": donation.id,
-        "vendor_id": vendor.id
+        "vendor_id": vendor.id,
+        "vendor_name": vendor.full_name
     }
 
 
@@ -614,6 +891,15 @@ def update_delivery_status(
         )
 
     donation.status = data.status
+
+    log_activity(
+        db,
+        user.id,
+        f"donation_{data.status}",
+        f"Vendor updated donation to {data.status}",
+        donation_id=donation.id
+    )
+
     db.commit()
     db.refresh(donation)
 
@@ -622,3 +908,35 @@ def update_delivery_status(
         "donation_id": donation.id,
         "status": donation.status
     }
+
+
+# ADMIN: VIEW ACTIVITY HISTORY
+
+@app.get("/admin/activity")
+def get_activity_history(
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin)
+):
+    activities = db.query(ActivityLog).order_by(
+        ActivityLog.created_at.desc()
+    ).limit(500).all()
+
+    results = []
+
+    for entry in activities:
+        actor = db.query(User).filter(
+            User.id == entry.actor_id
+        ).first() if entry.actor_id else None
+
+        results.append({
+            "id": entry.id,
+            "actor_id": entry.actor_id,
+            "actor_name": actor.full_name if actor else "System",
+            "action": entry.action,
+            "details": entry.details,
+            "donation_id": entry.donation_id,
+            "request_id": entry.request_id,
+            "created_at": entry.created_at
+        })
+
+    return results
