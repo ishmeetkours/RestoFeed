@@ -4,7 +4,6 @@ import "./App.css";
 
 const API = "https://restofeed-api.onrender.com";
 
-// API helper
 async function api(path, method = "GET", data = null, token = "") {
   const response = await fetch(`${API}${path}`, {
     method,
@@ -19,27 +18,24 @@ async function api(path, method = "GET", data = null, token = "") {
 
   if (!response.ok) {
     const detail = result.detail;
-    let errorMessage;
+    let message;
 
     if (typeof detail === "string") {
-      errorMessage = detail;
+      message = detail;
     } else if (Array.isArray(detail)) {
-      errorMessage = detail
+      message = detail
         .map(item => `${item.loc?.join(" → ") || "Field"}: ${item.msg}`)
         .join("; ");
-    } else if (detail && typeof detail === "object") {
-      errorMessage = JSON.stringify(detail);
     } else {
-      errorMessage = `Request failed (${response.status}): ${response.statusText}`;
+      message = `Request failed (${response.status})`;
     }
 
-    throw new Error(errorMessage);
+    throw new Error(message);
   }
 
   return result;
 }
 
-// Reusable components are outside App to prevent input focus loss.
 function Field({ label, children }) {
   return (
     <label className="field">
@@ -77,6 +73,7 @@ function DonationCard({
   token,
   requests,
   setRequests,
+  vendors,
   vendorIds,
   setVendorIds,
   requestForms,
@@ -105,6 +102,7 @@ function DonationCard({
       );
 
       notify("Food request submitted successfully.");
+      await refresh(false);
     } catch (err) {
       fail(err);
     }
@@ -135,7 +133,7 @@ function DonationCard({
       );
 
       notify(`NGO request ${status}.`);
-      await refresh();
+      await refresh(false);
       await viewRequests();
     } catch (err) {
       fail(err);
@@ -146,7 +144,7 @@ function DonationCard({
     const vendorId = vendorIds[item.id];
 
     if (!vendorId) {
-      fail(new Error("Enter the approved vendor's User ID."));
+      fail(new Error("Please select an approved delivery partner."));
       return;
     }
 
@@ -158,8 +156,8 @@ function DonationCard({
         token
       );
 
-      notify("Vendor assigned successfully.");
-      await refresh();
+      notify("Delivery partner assigned successfully.");
+      await refresh(false);
     } catch (err) {
       fail(err);
     }
@@ -175,7 +173,7 @@ function DonationCard({
       );
 
       notify(`Delivery status updated to ${status}.`);
-      await refresh();
+      await refresh(false);
     } catch (err) {
       fail(err);
     }
@@ -206,7 +204,11 @@ function DonationCard({
         </div>
         <div>
           <small>Available until</small>
-          <strong>{new Date(item.available_until).toLocaleString()}</strong>
+          <strong>
+            {item.available_until
+              ? new Date(item.available_until).toLocaleString()
+              : "Not specified"}
+          </strong>
         </div>
         <div>
           <small>Donation ID</small>
@@ -214,7 +216,6 @@ function DonationCard({
         </div>
       </div>
 
-      {/* NGO actions */}
       {user.role === "ngo" && item.status === "available" && (
         <div className="action-area">
           <Field label="Quantity requested">
@@ -257,7 +258,6 @@ function DonationCard({
         </div>
       )}
 
-      {/* Donor actions */}
       {user.role === "donor" && (
         <div className="action-area">
           <button className="secondary-btn" onClick={viewRequests}>
@@ -291,10 +291,8 @@ function DonationCard({
 
           {item.status === "assigned" && (
             <div className="assign-box">
-              <Field label="Approved vendor User ID">
-                <input
-                  type="number"
-                  placeholder="Enter vendor ID"
+              <Field label="Select approved delivery partner">
+                <select
                   value={vendorIds[item.id] || ""}
                   onChange={e =>
                     setVendorIds(prev => ({
@@ -302,15 +300,22 @@ function DonationCard({
                       [item.id]: e.target.value
                     }))
                   }
-                />
+                >
+                  <option value="">Choose delivery partner</option>
+                  {vendors.map(vendor => (
+                    <option key={vendor.id} value={vendor.id}>
+                      {vendor.full_name} (ID: {vendor.id})
+                    </option>
+                  ))}
+                </select>
               </Field>
-              <button onClick={assignVendor}>Assign vendor</button>
+
+              <button onClick={assignVendor}>Assign delivery partner</button>
             </div>
           )}
         </div>
       )}
 
-      {/* Vendor actions */}
       {user.role === "vendor" && item.vendor_id === user.id && (
         <div className="action-area">
           {item.status === "assigned" && (
@@ -324,13 +329,16 @@ function DonationCard({
               Mark as delivered
             </button>
           )}
+
+          {item.status === "delivered" && (
+            <p className="success-alert">Delivery completed.</p>
+          )}
         </div>
       )}
     </article>
   );
 }
 
-// Main application
 function App() {
   const [token, setToken] = useState("");
   const [user, setUser] = useState(null);
@@ -354,9 +362,18 @@ function App() {
 
   const [donations, setDonations] = useState([]);
   const [pendingUsers, setPendingUsers] = useState([]);
+  const [adminUsers, setAdminUsers] = useState([]);
+  const [adminDonations, setAdminDonations] = useState([]);
+  const [adminRequests, setAdminRequests] = useState([]);
+  const [activityLogs, setActivityLogs] = useState([]);
+
+  const [vendors, setVendors] = useState([]);
+  const [ngoHistory, setNgoHistory] = useState([]);
   const [requests, setRequests] = useState({});
   const [vendorIds, setVendorIds] = useState({});
   const [requestForms, setRequestForms] = useState({});
+  const [declineReasons, setDeclineReasons] = useState({});
+  const [tab, setTab] = useState("pending");
 
   const [food, setFood] = useState({
     food_name: "",
@@ -381,21 +398,43 @@ function App() {
 
   async function loadDashboard(role, accessToken) {
     if (role === "admin") {
-      const result = await api(
-        "/admin/pending-users",
-        "GET",
-        null,
-        accessToken
-      );
-      setPendingUsers(result);
+      const [pending, users, foodList, ngoRequests, activity] =
+        await Promise.all([
+          api("/admin/pending-users", "GET", null, accessToken),
+          api("/admin/users", "GET", null, accessToken),
+          api("/admin/donations", "GET", null, accessToken),
+          api("/admin/requests", "GET", null, accessToken),
+          api("/admin/activity", "GET", null, accessToken)
+        ]);
+
+      setPendingUsers(pending);
+      setAdminUsers(users);
+      setAdminDonations(foodList);
+      setAdminRequests(ngoRequests);
+      setActivityLogs(activity);
     } else {
-      const result = await api(
-        "/donations",
-        "GET",
-        null,
-        accessToken
-      );
+      const result = await api("/donations", "GET", null, accessToken);
       setDonations(result);
+
+      if (role === "donor") {
+        const approvedVendors = await api(
+          "/vendors/approved",
+          "GET",
+          null,
+          accessToken
+        );
+        setVendors(approvedVendors);
+      }
+
+      if (role === "ngo") {
+        const history = await api(
+          "/ngo/requests",
+          "GET",
+          null,
+          accessToken
+        );
+        setNgoHistory(history);
+      }
     }
   }
 
@@ -408,17 +447,23 @@ function App() {
     try {
       const result = await api("/login", "POST", login);
 
-      setToken(result.access_token);
-      setUser({
+      const loggedInUser = {
         id: result.user_id,
         full_name: result.full_name,
         role: result.role
-      });
+      };
+
+      setToken(result.access_token);
+      setUser(loggedInUser);
+      setTab(result.role === "admin" ? "pending" : "available");
 
       await loadDashboard(result.role, result.access_token);
+
       setPage("dashboard");
       notify(`Welcome to RestoFeed, ${result.full_name}!`);
     } catch (err) {
+      setToken("");
+      setUser(null);
       fail(err);
     } finally {
       setLoading(false);
@@ -439,6 +484,7 @@ function App() {
         email: registration.email,
         password: ""
       });
+
       setRegistration({
         full_name: "",
         email: "",
@@ -462,18 +508,25 @@ function App() {
     setUser(null);
     setDonations([]);
     setPendingUsers([]);
+    setAdminUsers([]);
+    setAdminDonations([]);
+    setAdminRequests([]);
+    setActivityLogs([]);
+    setVendors([]);
+    setNgoHistory([]);
     setRequests({});
     setVendorIds({});
     setRequestForms({});
+    setTab("pending");
     setPage("login");
     setMessage("You have been logged out.");
     setError("");
   }
 
-  async function refresh() {
+  async function refresh(showMessage = true) {
     try {
       await loadDashboard(user.role, token);
-      notify("Dashboard refreshed.");
+      if (showMessage) notify("Dashboard refreshed.");
     } catch (err) {
       fail(err);
     }
@@ -521,14 +574,37 @@ function App() {
         token
       );
 
-      setPendingUsers(prev => prev.filter(item => item.id !== userId));
+      await refresh(false);
       notify(`User ${status} successfully.`);
     } catch (err) {
       fail(err);
     }
   }
 
-  // Login page
+  async function declineRequest(requestId) {
+    const reason = (declineReasons[requestId] || "").trim();
+
+    if (reason.length < 3) {
+      fail(new Error("Please enter a reason of at least 3 characters."));
+      return;
+    }
+
+    try {
+      await api(
+        `/admin/requests/${requestId}/decline`,
+        "PATCH",
+        { reason },
+        token
+      );
+
+      await refresh(false);
+      notify("Request declined by administrator.");
+    } catch (err) {
+      fail(err);
+    }
+  }
+
+  // LOGIN PAGE
   if (page === "login") {
     return (
       <main className="auth-page">
@@ -614,7 +690,7 @@ function App() {
     );
   }
 
-  // Registration page
+  // REGISTRATION PAGE
   if (page === "register") {
     return (
       <main className="register-page">
@@ -732,7 +808,7 @@ function App() {
     );
   }
 
-  // Dashboard
+  // DASHBOARD
   return (
     <div className="app-shell">
       <Header user={user} logout={logout} />
@@ -751,7 +827,7 @@ function App() {
             </p>
           </div>
 
-          <button className="outline-btn" onClick={refresh}>
+          <button className="outline-btn" onClick={() => refresh()}>
             ↻ Refresh
           </button>
         </section>
@@ -759,7 +835,7 @@ function App() {
         {message && <div className="alert success-alert">{message}</div>}
         {error && <div className="alert error-alert">{error}</div>}
 
-        {/* Donor dashboard */}
+        {/* DONOR DASHBOARD */}
         {user.role === "donor" && (
           <>
             <section className="section-card">
@@ -885,25 +961,24 @@ function App() {
             <section className="listing-section">
               <h2>Your donations</h2>
               <div className="card-list">
-                {donations.length ? (
-                  donations.map(item => (
-                    <DonationCard
-                      key={item.id}
-                      item={item}
-                      user={user}
-                      token={token}
-                      requests={requests}
-                      setRequests={setRequests}
-                      vendorIds={vendorIds}
-                      setVendorIds={setVendorIds}
-                      requestForms={requestForms}
-                      setRequestForms={setRequestForms}
-                      notify={notify}
-                      fail={fail}
-                      refresh={refresh}
-                    />
-                  ))
-                ) : (
+                {donations.length ? donations.map(item => (
+                  <DonationCard
+                    key={item.id}
+                    item={item}
+                    user={user}
+                    token={token}
+                    requests={requests}
+                    setRequests={setRequests}
+                    vendors={vendors}
+                    vendorIds={vendorIds}
+                    setVendorIds={setVendorIds}
+                    requestForms={requestForms}
+                    setRequestForms={setRequestForms}
+                    notify={notify}
+                    fail={fail}
+                    refresh={refresh}
+                  />
+                )) : (
                   <p className="empty">
                     You haven't published any donations yet.
                   </p>
@@ -913,17 +988,17 @@ function App() {
           </>
         )}
 
-        {/* NGO dashboard */}
+        {/* NGO DASHBOARD */}
         {user.role === "ngo" && (
-          <section className="listing-section">
-            <h2>Available food donations</h2>
-            <p className="muted">
-              Find surplus food and request the quantity your organisation needs.
-            </p>
+          <>
+            <section className="listing-section">
+              <h2>Available food donations</h2>
+              <p className="muted">
+                Find surplus food and request the quantity your organisation needs.
+              </p>
 
-            <div className="card-list">
-              {donations.length ? (
-                donations.map(item => (
+              <div className="card-list">
+                {donations.length ? donations.map(item => (
                   <DonationCard
                     key={item.id}
                     item={item}
@@ -931,6 +1006,7 @@ function App() {
                     token={token}
                     requests={requests}
                     setRequests={setRequests}
+                    vendors={vendors}
                     vendorIds={vendorIds}
                     setVendorIds={setVendorIds}
                     requestForms={requestForms}
@@ -939,17 +1015,43 @@ function App() {
                     fail={fail}
                     refresh={refresh}
                   />
-                ))
-              ) : (
-                <p className="empty">
-                  No available donations at the moment.
-                </p>
-              )}
-            </div>
-          </section>
+                )) : (
+                  <p className="empty">
+                    No available donations at the moment.
+                  </p>
+                )}
+              </div>
+            </section>
+
+            <section className="listing-section">
+              <h2>Your request history</h2>
+              <div className="admin-list">
+                {ngoHistory.length ? ngoHistory.map(req => (
+                  <article className="admin-card" key={req.id}>
+                    <div>
+                      <h3>{req.food_name || `Request #${req.id}`}</h3>
+                      <p>Request ID: #{req.id}</p>
+                      <p>Requested quantity: {req.quantity_requested}</p>
+                      <p>Request status: {req.status}</p>
+                      <p>Donation status: {req.donation_status || "Not available"}</p>
+                      {req.admin_action && (
+                        <p>
+                          Admin action: {req.admin_action}
+                          {req.admin_reason ? ` — ${req.admin_reason}` : ""}
+                        </p>
+                      )}
+                    </div>
+                    <span className="role-tag">{req.status}</span>
+                  </article>
+                )) : (
+                  <p className="empty">You haven't submitted any requests yet.</p>
+                )}
+              </div>
+            </section>
+          </>
         )}
 
-        {/* Vendor dashboard */}
+        {/* VENDOR DASHBOARD */}
         {user.role === "vendor" && (
           <section className="listing-section">
             <h2>Your assigned deliveries</h2>
@@ -958,25 +1060,24 @@ function App() {
             </p>
 
             <div className="card-list">
-              {donations.length ? (
-                donations.map(item => (
-                  <DonationCard
-                    key={item.id}
-                    item={item}
-                    user={user}
-                    token={token}
-                    requests={requests}
-                    setRequests={setRequests}
-                    vendorIds={vendorIds}
-                    setVendorIds={setVendorIds}
-                    requestForms={requestForms}
-                    setRequestForms={setRequestForms}
-                    notify={notify}
-                    fail={fail}
-                    refresh={refresh}
-                  />
-                ))
-              ) : (
+              {donations.length ? donations.map(item => (
+                <DonationCard
+                  key={item.id}
+                  item={item}
+                  user={user}
+                  token={token}
+                  requests={requests}
+                  setRequests={setRequests}
+                  vendors={vendors}
+                  vendorIds={vendorIds}
+                  setVendorIds={setVendorIds}
+                  requestForms={requestForms}
+                  setRequestForms={setRequestForms}
+                  notify={notify}
+                  fail={fail}
+                  refresh={refresh}
+                />
+              )) : (
                 <p className="empty">
                   No deliveries have been assigned to you yet.
                 </p>
@@ -985,47 +1086,224 @@ function App() {
           </section>
         )}
 
-        {/* Admin dashboard */}
+        {/* ADMIN DASHBOARD */}
         {user.role === "admin" && (
-          <section className="listing-section">
-            <h2>Pending account approvals</h2>
-            <p className="muted">
-              Review new donor, NGO and vendor registrations.
-            </p>
-
-            <div className="admin-list">
-              {pendingUsers.length ? (
-                pendingUsers.map(item => (
-                  <article className="admin-card" key={item.id}>
-                    <div>
-                      <h3>{item.full_name}</h3>
-                      <p>{item.email} · {item.phone}</p>
-                      <span className="role-tag">{item.role}</span>
-                      <small>User ID: {item.id}</small>
-                    </div>
-
-                    <div className="inline-actions">
-                      <button
-                        onClick={() => updateUser(item.id, "approved")}
-                      >
-                        Approve
-                      </button>
-                      <button
-                        className="reject-btn"
-                        onClick={() => updateUser(item.id, "rejected")}
-                      >
-                        Reject
-                      </button>
-                    </div>
-                  </article>
-                ))
-              ) : (
-                <p className="empty">
-                  No pending users. You're all caught up!
-                </p>
-              )}
+          <>
+            <div className="admin-tabs">
+              {[
+                ["pending", "Pending Users"],
+                ["users", "All Users"],
+                ["donations", "Donations"],
+                ["requests", "NGO Requests"],
+                ["activity", "Activity Log"]
+              ].map(([key, label]) => (
+                <button
+                  key={key}
+                  className={tab === key ? "active-tab" : "secondary-btn"}
+                  onClick={() => setTab(key)}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
-          </section>
+
+            {/* PENDING USERS */}
+            {tab === "pending" && (
+              <section className="listing-section">
+                <h2>Pending account approvals</h2>
+                <p className="muted">
+                  Review new donor, NGO and delivery partner registrations.
+                </p>
+
+                <div className="admin-list">
+                  {pendingUsers.length ? pendingUsers.map(item => (
+                    <article className="admin-card" key={item.id}>
+                      <div>
+                        <h3>{item.full_name}</h3>
+                        <p>{item.email} · {item.phone}</p>
+                        <span className="role-tag">{item.role}</span>
+                        <small>User ID: {item.id}</small>
+                      </div>
+
+                      <div className="inline-actions">
+                        <button onClick={() => updateUser(item.id, "approved")}>
+                          Approve
+                        </button>
+                        <button
+                          className="reject-btn"
+                          onClick={() => updateUser(item.id, "rejected")}
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    </article>
+                  )) : (
+                    <p className="empty">No pending users. You're all caught up!</p>
+                  )}
+                </div>
+              </section>
+            )}
+
+            {/* ALL USERS */}
+            {tab === "users" && (
+              <section className="listing-section">
+                <h2>All registered users</h2>
+
+                <div className="admin-list">
+                  {adminUsers.length ? adminUsers.map(item => (
+                    <article className="admin-card" key={item.id}>
+                      <div>
+                        <h3>{item.full_name}</h3>
+                        <p>{item.email} · {item.phone}</p>
+                        <span className="role-tag">{item.role}</span>
+                        <p>User ID: {item.id}</p>
+                        <p>Account status: <strong>{item.status}</strong></p>
+                      </div>
+
+                      <div className="inline-actions">
+                        {item.status !== "approved" && (
+                          <button onClick={() => updateUser(item.id, "approved")}>
+                            Approve
+                          </button>
+                        )}
+                        {item.status !== "rejected" && (
+                          <button
+                            className="reject-btn"
+                            onClick={() => updateUser(item.id, "rejected")}
+                          >
+                            Reject
+                          </button>
+                        )}
+                      </div>
+                    </article>
+                  )) : (
+                    <p className="empty">No users found.</p>
+                  )}
+                </div>
+              </section>
+            )}
+
+            {/* DONATIONS */}
+            {tab === "donations" && (
+              <section className="listing-section">
+                <h2>All food donations</h2>
+
+                <div className="card-list">
+                  {adminDonations.length ? adminDonations.map(item => (
+                    <article className="donation-card" key={item.id}>
+                      <div className="card-top">
+                        <span className="category">{item.food_category}</span>
+                        <span className={`status ${item.status}`}>{item.status}</span>
+                      </div>
+
+                      <h3>{item.food_name}</h3>
+                      <p>{item.description || "No description."}</p>
+                      <div className="details-grid">
+                        <div><small>Donation ID</small><strong>#{item.id}</strong></div>
+                        <div><small>Quantity</small><strong>{item.quantity} {item.unit}</strong></div>
+                        <div><small>City</small><strong>{item.city}</strong></div>
+                        <div><small>Donor</small><strong>{item.donor_name || "—"}</strong></div>
+                        <div><small>Delivery partner</small><strong>{item.vendor_name || "Not assigned"}</strong></div>
+                      </div>
+                    </article>
+                  )) : (
+                    <p className="empty">No donations found.</p>
+                  )}
+                </div>
+              </section>
+            )}
+
+            {/* NGO REQUESTS */}
+            {tab === "requests" && (
+              <section className="listing-section">
+                <h2>NGO food requests</h2>
+                <p className="muted">
+                  Review request decisions and decline accepted requests when necessary.
+                </p>
+
+                <div className="admin-list">
+                  {adminRequests.length ? adminRequests.map(req => (
+                    <article className="admin-card" key={req.id}>
+                      <div>
+                        <h3>{req.food_name || `Request #${req.id}`}</h3>
+                        <p>Request ID: #{req.id}</p>
+                        <p>NGO: {req.ngo_name || "—"}</p>
+                        <p>Donor: {req.donor_name || "—"}</p>
+                        <p>Quantity requested: {req.quantity_requested}</p>
+                        <p>Request status: <strong>{req.status}</strong></p>
+
+                        {req.admin_action && (
+                          <p>
+                            Admin action: {req.admin_action}
+                            {req.admin_reason ? ` — ${req.admin_reason}` : ""}
+                          </p>
+                        )}
+
+                        {req.status === "accepted" && req.admin_action !== "declined" && (
+                          <div className="action-area">
+                            <Field label="Reason for admin decline">
+                              <textarea
+                                minLength="3"
+                                maxLength="500"
+                                placeholder="Enter reason for declining this request"
+                                value={declineReasons[req.id] || ""}
+                                onChange={e =>
+                                  setDeclineReasons(prev => ({
+                                    ...prev,
+                                    [req.id]: e.target.value
+                                  }))
+                                }
+                              />
+                            </Field>
+                            <button
+                              className="reject-btn"
+                              onClick={() => declineRequest(req.id)}
+                            >
+                              Decline accepted request
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </article>
+                  )) : (
+                    <p className="empty">No NGO requests found.</p>
+                  )}
+                </div>
+              </section>
+            )}
+
+            {/* ACTIVITY LOG */}
+            {tab === "activity" && (
+              <section className="listing-section">
+                <h2>System activity log</h2>
+                <p className="muted">
+                  Track important activities performed across RestoFeed.
+                </p>
+
+                <div className="admin-list">
+                  {activityLogs.length ? activityLogs.map(log => (
+                    <article className="admin-card" key={log.id}>
+                      <div>
+                        <h3>{(log.action || "Activity").replaceAll("_", " ")}</h3>
+                        <p>Activity ID: #{log.id}</p>
+                        <p>Performed by: {log.actor_name || `User #${log.actor_id || "—"}`}</p>
+                        {log.donation_id && <p>Donation ID: #{log.donation_id}</p>}
+                        {log.request_id && <p>Request ID: #{log.request_id}</p>}
+                        <p>{log.details || "No additional details."}</p>
+                        <small>
+                          {log.created_at
+                            ? new Date(log.created_at).toLocaleString()
+                            : "Time not available"}
+                        </small>
+                      </div>
+                    </article>
+                  )) : (
+                    <p className="empty">No activity has been recorded yet.</p>
+                  )}
+                </div>
+              </section>
+            )}
+          </>
         )}
       </main>
 
