@@ -324,6 +324,23 @@ http://127.0.0.1:8000/docs
 
 \- Sensitive credentials excluded from version control.
 
+## Application Screenshots
+
+### Home Page
+![Home](screenshots/home.png)
+
+### Admin Dashboard
+![Admin](screenshots/admin.png)
+
+### Donor Dashboard
+![Donor](screenshots/donor.png)
+
+### NGO Dashboard
+![NGO](screenshots/ngo.png)
+
+### Vendor Dashboard
+![Vendor](screenshots/vendor.png)
+
 
 
 \## Future Enhancements
