@@ -327,19 +327,19 @@ http://127.0.0.1:8000/docs
 ## Application Screenshots
 
 ### Home Page
-![Home](screenshots/home.png)
+![Home](screenshots/Home.png)
 
 ### Admin Dashboard
-![Admin](screenshots/admin.png)
+![Admin](screenshots/Admin.png)
 
 ### Donor Dashboard
-![Donor](screenshots/donor.png)
+![Donor](screenshots/Donor.png)
 
 ### NGO Dashboard
-![NGO](screenshots/ngo.png)
+![NGO](screenshots/NGO.png)
 
 ### Vendor Dashboard
-![Vendor](screenshots/vendor.png)
+![Vendor](screenshots/Vendor.png)
 
 
 
